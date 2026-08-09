@@ -286,13 +286,25 @@
     return Math.sqrt(sumSq / verts.length);
   }
 
+  // How many times to re-apply planarizeStep per accepted step. A single pass
+  // (the old default) only partially flattens a face that's drifted -- fine
+  // for gentle single-face attaches, but not "hard" enough once other forces
+  // (like the circumsphere pull below) are actively working faces harder,
+  // which is what let faces go visibly "cloth-like" (confirmed by direct
+  // test: an explicit weighted planarity FORCE, added alongside sphereWeight
+  // instead of this, structurally fights it on any non-triangular face and
+  // gets the whole shape stuck non-convex -- even at very small weight. This
+  // sub-iterates the already-safe, already-validated projection instead.)
+  const PLANARIZE_ITERS = 3;
+
   function applyDisplacements(baseVerts, faces, disp, damping, targetScale) {
     const nv = baseVerts.length;
     const candidate = new Array(nv);
     for (let i = 0; i < nv; i++) {
       candidate[i] = disp[i] ? baseVerts[i].clone().addScaledVector(disp[i], damping) : baseVerts[i].clone();
     }
-    const out = planarizeStep({ verts: candidate, faces });
+    let out = candidate;
+    for (let i = 0; i < PLANARIZE_ITERS; i++) out = planarizeStep({ verts: out, faces });
     const centroid = new THREE.Vector3();
     for (const v of out) centroid.add(v);
     centroid.multiplyScalar(1 / out.length);
@@ -304,7 +316,7 @@
     return out;
   }
 
-  function computeEnergy(poly, edgeWeight, areaWeight, angleWeightFn) {
+  function computeEnergy(poly, edgeWeight, areaWeight, angleWeightFn, sphereWeight) {
     let E = 0;
     if (edgeWeight > 0) {
       const { edges, meanLen } = edgeStats(poly);
@@ -325,6 +337,17 @@
       const target = (k - 2) * Math.PI / k;
       for (const a of faceInteriorAngles(poly, f)) { const d = a - target; E += w * d * d; }
     }
+    if (sphereWeight > 0) {
+      const verts = poly.verts;
+      const centroid = new THREE.Vector3();
+      for (const v of verts) centroid.add(v);
+      centroid.multiplyScalar(1 / verts.length);
+      const radii = verts.map(v => v.distanceTo(centroid));
+      const meanR = radii.reduce((a, b) => a + b, 0) / radii.length;
+      if (meanR > 1e-12) {
+        for (const r of radii) { const d = (r - meanR) / meanR; E += sphereWeight * d * d; }
+      }
+    }
     return E;
   }
 
@@ -337,6 +360,7 @@
     const angleWeightFn = typeof opts.angleWeight === 'function'
       ? opts.angleWeight
       : (opts.angleWeight ? () => opts.angleWeight : () => 0);
+    const sphereWeight = opts.sphereWeight || 0;
     const enforceConvexity = !!opts.enforceConvexity;
     const maxIter = opts.maxIter || 400;
     const tol = opts.tol || 1e-6;
@@ -346,7 +370,7 @@
     const nv = verts.length;
     const targetScale = rmsRadius(verts) || 1;
     let residual = Infinity;
-    let energy = computeEnergy(poly, edgeWeight, areaWeight, angleWeightFn);
+    let energy = computeEnergy(poly, edgeWeight, areaWeight, angleWeightFn, sphereWeight);
 
     for (let iter = 0; iter < maxIter; iter++) {
       const accum = new Array(nv), cnt = new Array(nv).fill(0);
@@ -408,6 +432,35 @@
         }
       }
 
+      // Approximate circumsphere: pull every vertex's distance from the overall
+      // centroid toward the current mean radius. Unlike the angle-regularity
+      // term above, this is a genuinely EXTRINSIC force (it depends on the
+      // actual 3D embedding, not just each face's own intrinsic corner angles)
+      // -- confirmed by direct test that an intrinsic per-vertex angle-defect
+      // force can't tell a flat fan from a folded cone (Gauss's theorema
+      // egregium: intrinsic angle sum is isometry-invariant), so this replaces
+      // that failed approach with something that actually distinguishes
+      // flat-and-wrong from folded-and-round.
+      if (sphereWeight > 0) {
+        const centroid = new THREE.Vector3();
+        for (let i = 0; i < nv; i++) centroid.add(verts[i]);
+        centroid.multiplyScalar(1 / nv);
+        const radial = new Array(nv);
+        let meanR = 0;
+        for (let i = 0; i < nv; i++) {
+          radial[i] = new THREE.Vector3().subVectors(verts[i], centroid);
+          meanR += radial[i].length();
+        }
+        meanR /= nv;
+        for (let i = 0; i < nv; i++) {
+          const r = radial[i].length();
+          if (r < 1e-9) continue;
+          const dir = radial[i].multiplyScalar(1 / r);
+          accum[i].addScaledVector(dir, (meanR - r) * sphereWeight);
+          cnt[i]++;
+        }
+      }
+
       const disp = new Array(nv);
       let maxMag = 0;
       for (let i = 0; i < nv; i++) {
@@ -436,7 +489,7 @@
         // perturbation of an already-good shape, not a wild starting guess)
         // it does not have the same problem, confirmed by direct test below.
         const convexOk = !enforceConvexity || checkConvexGlobal(candPoly);
-        const candEnergy = computeEnergy(candPoly, edgeWeight, areaWeight, angleWeightFn);
+        const candEnergy = computeEnergy(candPoly, edgeWeight, areaWeight, angleWeightFn, sphereWeight);
         if (convexOk && candEnergy < energy - 1e-12) { accepted = candidate; acceptedEnergy = candEnergy; break; }
         d *= 0.5;
       }
@@ -456,15 +509,23 @@
   // equilateral, so there's nothing for an angle term to correct there.
   const NONTRI_ANGLE = k => (k <= 3 ? 0 : 1.5);
 
-  // The relax preset used throughout the builder: edges want to equalize, and
-  // faces (other than triangles) want their interior angles at the regular-polygon
-  // value (weighted more heavily -- see NONTRI_ANGLE), both gated by convexity.
-  // This is what makes the live "auto-fold" during construction converge to
-  // something reasonable to look at, not just anything combinatorially valid.
+  // The relax preset used throughout the builder: edges want to equalize,
+  // faces (other than triangles) want their interior angles at the regular-
+  // polygon value (weighted more heavily -- see NONTRI_ANGLE), and every
+  // vertex wants to sit at roughly the shape's own mean radius (sphereWeight
+  // -- see its comment above), all gated by convexity. sphereWeight=1 was
+  // chosen deliberately low: pushed much higher (tried up to 15) it folds
+  // faster, but confirmed by direct test it also starts overshooting the
+  // per-step convexity check on asymmetric mid-build shapes (e.g. a merge on
+  // a pentagonal-pyramid net) and gets permanently stuck there, since escaping
+  // a bad step would require a bigger coordinated move than gated gradient
+  // descent can find. This is what makes the live "auto-fold" during
+  // construction converge to something reasonable to look at, not just
+  // anything combinatorially valid.
   function relaxBuild(poly) {
     return relax(poly, {
-      edgeWeight: 1, angleWeight: NONTRI_ANGLE, enforceConvexity: true,
-      maxIter: 250, damping: 0.35,
+      edgeWeight: 1, angleWeight: NONTRI_ANGLE, sphereWeight: 1,
+      enforceConvexity: true, maxIter: 250, damping: 0.35,
     });
   }
 
