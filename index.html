@@ -38,7 +38,7 @@
 
   <section id="mainPanel" style="display:none">
     <div id="liveStatus" class="small"></div>
-    <div id="hint">Click an <span style="color:#e8590c">orange</span> open edge to attach a new polygon there, or click an existing face to surround it symmetrically.</div>
+    <div id="hint">Click one <span style="color:#e8590c">orange</span> open edge to attach a new polygon there, or a <b>second</b> edge to merge the two into one (their two far ends become the same point). Click an existing face to surround it symmetrically.</div>
     <div style="margin-top:8px"><button id="undoBtn">Undo</button> <button id="resetBtn">Reset</button></div>
   </section>
 
@@ -48,11 +48,21 @@
     <button id="attachBtn">Attach</button>
   </section>
 
+  <section id="mergePanel" style="display:none">
+    <div>Merge the two selected edges into one:</div>
+    <button id="mergeBtn">Merge</button>
+  </section>
+
   <section id="facePanel" style="display:none">
     <div id="faceInfo" class="small"></div>
     <div>Surround this face:</div>
     <label>sides <input id="surroundN" type="number" min="3" max="16" value="3"></label>
     <div id="strideButtons" style="margin-top:6px"></div>
+  </section>
+
+  <section id="sealPanel" style="display:none">
+    <div class="small">Once the remaining open boundary already forms exactly the shape's last face:</div>
+    <button id="sealBtn">Seal remaining gap directly</button>
   </section>
 
   <section id="closedPanel" style="display:none">

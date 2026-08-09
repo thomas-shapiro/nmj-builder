@@ -19,20 +19,40 @@ function ratioReport(state) {
   return maxLen / minLen;
 }
 
+// Merge, for each listed original floor vertex still on the boundary, its
+// two incident open edges (incoming/outgoing in the boundary walk) -- the
+// shared floor vertex trivially self-merges, the two far ends (one per
+// adjacent side face) get identified. Mirrors what a user does by clicking
+// two edges that visually meet at the same corner.
+function mergeAtFloorVertices(state, floorVerts) {
+  let mergedCount = 0;
+  for (const fv of floorVerts) {
+    if (state.closed) break;
+    const b = Builder.computeBoundary(state.poly);
+    const incoming = b.find(([, y]) => y === fv);
+    const outgoing = b.find(([x]) => x === fv);
+    if (!incoming || !outgoing) continue;
+    const r = Builder.mergeEdges(state, incoming, outgoing);
+    if (r.ok) mergedCount++;
+    else console.log(`  merge at floor vertex ${fv} failed:`, r.reason, incoming, outgoing);
+  }
+  return mergedCount;
+}
+
 // -----------------------------------------------------------------------------
-console.log('Test 1: tetrahedron (floor triangle + 3 side triangles)');
+console.log('Test 1: tetrahedron (floor triangle + 3 side triangles, closed via manual merge)');
 {
   const state = Builder.createState();
   check('createFloor(3) ok', Builder.createFloor(state, 3).ok);
-  let closed = false;
   for (let i = 0; i < 3; i++) {
     const boundary = Builder.computeBoundary(state.poly);
     check(`boundary has edges before attach ${i}`, boundary.length > 0, `boundary=${JSON.stringify(boundary)}`);
     const [a, b] = boundary[0];
     const r = Builder.attachAndSettle(state, a, b, 3);
     check(`attach ${i} ok`, r.ok, r.reason);
-    if (r.ok && r.closed) closed = true;
   }
+  console.log(`  after 3 sides: boundary=${JSON.stringify(Builder.computeBoundary(state.poly))}`);
+  mergeAtFloorVertices(state, [0, 1, 2]);
   check('tetrahedron closed', state.closed, `boundary=${JSON.stringify(Builder.computeBoundary(state.poly))}`);
   if (state.closed) {
     console.log(`  V=${state.poly.verts.length} F=${state.poly.faces.length} ratio=${state.closedRatio.toFixed(6)}`);
@@ -43,7 +63,7 @@ console.log('Test 1: tetrahedron (floor triangle + 3 side triangles)');
 }
 
 // -----------------------------------------------------------------------------
-console.log('\nTest 2: cube (floor square + 4 sides + 1 cap)');
+console.log('\nTest 2: cube (floor square + 4 sides, closed via manual merge)');
 {
   const state = Builder.createState();
   check('createFloor(4) ok', Builder.createFloor(state, 4).ok);
@@ -55,10 +75,15 @@ console.log('\nTest 2: cube (floor square + 4 sides + 1 cap)');
   }
   let boundary = Builder.computeBoundary(state.poly);
   console.log(`  after 4 sides: boundary edges = ${boundary.length}, V=${state.poly.verts.length}`);
-  if (boundary.length > 0 && !state.closed) {
-    const [a, b] = boundary[0];
-    const r = Builder.attachAndSettle(state, a, b, 4);
-    check('cap attach ok', r.ok, r.reason);
+  mergeAtFloorVertices(state, [0, 1, 2, 3]);
+  // Merging only glues two EXISTING flaps together -- 4 sides + 4 merged
+  // vertical edges leaves exactly one open square gap at the top (the cube's
+  // 6th face). Seal it directly (existing vertices already form it).
+  boundary = Builder.computeBoundary(state.poly);
+  console.log(`  after vertical merges: boundary=${JSON.stringify(boundary)}`);
+  if (!state.closed && boundary.length > 0) {
+    const r = Builder.sealRemainingFace(state);
+    check('seal remaining face ok', r.ok, r.reason);
   }
   check('cube closed', state.closed, `boundary=${JSON.stringify(Builder.computeBoundary(state.poly))}`);
   if (state.closed) {
@@ -101,6 +126,61 @@ console.log('\nTest 4: surroundFace batch-attach + reject-if-any-edge-would-go-f
   if (r.ok) console.log(`  attached ${r.count} triangles, closed=${r.closed}`);
   const boundary = Builder.computeBoundary(state.poly);
   console.log(`  boundary edges remaining: ${boundary.length}, V=${state.poly.verts.length} F=${state.poly.faces.length}`);
+}
+
+// -----------------------------------------------------------------------------
+console.log('\nTest 5: cube via MANUAL mergeEdges (no auto-attraction/weld)');
+{
+  const state = Builder.createState();
+  Builder.createFloor(state, 4);
+  for (let i = 0; i < 4; i++) {
+    const boundary = Builder.computeBoundary(state.poly);
+    const [a, b] = boundary[0];
+    const r = Builder.attachAndSettle(state, a, b, 4);
+    check(`side attach ${i} ok`, r.ok, r.reason);
+  }
+  let boundary = Builder.computeBoundary(state.poly);
+  console.log(`  after 4 sides: boundary edges = ${boundary.length}, V=${state.poly.verts.length}`);
+  check('no auto-weld happened (still 12 open edges, all 8 side-tip vertices distinct)', boundary.length === 12, JSON.stringify(boundary));
+
+  const mergedCount = mergeAtFloorVertices(state, [0, 1, 2, 3]);
+  console.log(`  merges performed: ${mergedCount}`);
+  boundary = Builder.computeBoundary(state.poly);
+  check('exactly the top-square gap remains after 4 vertical-edge merges', boundary.length === 4, JSON.stringify(boundary));
+  if (!state.closed && boundary.length > 0) {
+    const r = Builder.sealRemainingFace(state);
+    check('seal remaining face ok', r.ok, r.reason);
+  }
+  check('cube closed via manual merge', state.closed, `boundary=${JSON.stringify(Builder.computeBoundary(state.poly))}`);
+  if (state.closed) {
+    console.log(`  V=${state.poly.verts.length} F=${state.poly.faces.length} ratio=${state.closedRatio.toFixed(6)}`);
+    check('V=8', state.poly.verts.length === 8);
+    check('F=6', state.poly.faces.length === 6);
+    check('ratio close to 1.0 (cube)', Math.abs(state.closedRatio - 1) < 0.02, state.closedRatio);
+  }
+}
+
+// -----------------------------------------------------------------------------
+console.log('\nTest 6: mergeEdges rejects invalid input');
+{
+  const state = Builder.createState();
+  Builder.createFloor(state, 4);
+  const boundary = Builder.computeBoundary(state.poly);
+  const r1 = Builder.mergeEdges(state, boundary[0], boundary[0]);
+  check('merging an edge with itself is rejected', !r1.ok, JSON.stringify(r1));
+  const r2 = Builder.mergeEdges(state, [0, 1], [99, 98]);
+  check('merging a non-open edge is rejected', !r2.ok, JSON.stringify(r2));
+}
+
+// -----------------------------------------------------------------------------
+console.log('\nTest 7: sealRemainingFace does not fire on its own after a plain attach');
+{
+  const state = Builder.createState();
+  Builder.createFloor(state, 3);
+  const b = Builder.computeBoundary(state.poly);
+  Builder.attachAndSettle(state, b[0][0], b[0][1], 3);
+  check('boundary still open after a plain attach (no auto-seal)', Builder.computeBoundary(state.poly).length > 0);
+  check('not closed after a plain attach', !state.closed);
 }
 
 // -----------------------------------------------------------------------------

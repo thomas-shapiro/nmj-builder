@@ -162,7 +162,8 @@
     return geo;
   }
 
-  function setPoly(poly, boundaryEdges, selectedEdge, selectedFace) {
+  function setPoly(poly, boundaryEdges, selectedEdges, selectedFace) {
+    selectedEdges = selectedEdges || [];
     if (faceMesh) { world.remove(faceMesh); faceMesh.geometry.dispose(); }
     if (edgeLines) { world.remove(edgeLines); edgeLines.geometry.dispose(); }
     if (boundaryLines) { world.remove(boundaryLines); boundaryLines.geometry.dispose(); }
@@ -212,8 +213,11 @@
         const dir = pb.clone().sub(pa);
         const len = dir.length();
         const cyl = new THREE.CylinderGeometry(radius, radius, len, 6, 1);
-        const isSel = selectedEdge && ((selectedEdge[0] === a && selectedEdge[1] === b) || (selectedEdge[0] === b && selectedEdge[1] === a));
-        const mat = new THREE.MeshBasicMaterial({ color: isSel ? 0xffd23f : 0xe8590c, transparent: true, opacity: isSel ? 0.95 : 0.55 });
+        const selIdx = selectedEdges.findIndex(([x, y]) => (x === a && y === b) || (x === b && y === a));
+        // 1st selected edge: yellow (matches the single-edge "attach" flow).
+        // 2nd selected edge: magenta (marks the pending "merge these two" pair).
+        const color = selIdx === 0 ? 0xffd23f : selIdx === 1 ? 0xd6336c : 0xe8590c;
+        const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: selIdx === -1 ? 0.55 : 0.95 });
         const mesh = new THREE.Mesh(cyl, mat);
         mesh.position.copy(pa).addScaledVector(dir, 0.5);
         mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().normalize());

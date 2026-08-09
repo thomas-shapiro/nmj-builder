@@ -19,7 +19,6 @@
 
   const IDEAL_DEG_EPS = 1e-6; // tolerance around the 360deg flat/hyperbolic gate
   const WELD_TOL_FRAC = 0.14; // weld candidates within this fraction of mean edge length
-  const CATCH_FRAC = 1.0; // attraction range for boundary pairs during relax (see computeCatchPairs)
   const FOLD_ANGLE = Math.PI * 100 / 180; // initial-guess dihedral fold (see attachOne)
 
   function idealCornerDeg(n) { return (n - 2) / n * 180; }
@@ -273,68 +272,121 @@
     return anyWeld;
   }
 
-  // Cyclic position of every boundary vertex around its own boundary loop
-  // (there is normally exactly one loop -- the open boundary of a connected
-  // partial polyhedron is topologically a single cycle -- but this handles
-  // multiple defensively). Returns Map(vertex -> {loop, pos, loopLen}).
-  function boundaryCyclicPositions(boundary) {
-    const next = new Map();
-    for (const [a, b] of boundary) next.set(a, b);
-    const posOf = new Map();
-    let loopIdx = 0;
-    for (const [start] of boundary) {
-      if (posOf.has(start)) continue;
-      const loopVerts = [];
-      let v = start;
-      do { loopVerts.push(v); v = next.get(v); } while (v !== undefined && v !== start && !posOf.has(v));
-      loopVerts.forEach((vv, i) => posOf.set(vv, { loop: loopIdx, pos: i, loopLen: loopVerts.length }));
-      loopIdx++;
-    }
-    return posOf;
+  // Relax, then a SAFETY-NET weld pass only -- merges boundary vertex pairs
+  // that already happen to be extremely close after folding (WELD_TOL_FRAC).
+  // Deliberately NOT trying to guess and pull together far-apart pairs that
+  // are "probably" meant to meet: tried that (a heuristic based on boundary-
+  // loop cyclic distance), and it broke down on symmetric shapes like a cube,
+  // where a single vertex had two combinatorially-plausible partners and the
+  // pull fought itself into a permanent stuck state -- a genuine
+  // disambiguation problem, not a tuning issue (confirmed: identical stuck
+  // configuration across many different iteration/weight/tolerance settings).
+  // Deciding WHICH two open edges should become one is now the user's job
+  // (see mergeEdges below); this pass only ever closes gaps that are already
+  // unambiguous.
+  function settle(state) {
+    Geo.relaxBuild(state.poly);
+    if (tryWeldPass(state)) Geo.relaxBuild(state.poly);
   }
 
-  // Boundary-vertex pairs that are BOTH (a) exactly two steps apart around
-  // their boundary loop ("skip-one" neighbors, i.e. across a single still-open
-  // corner-notch from each other -- immediate neighbors are real edges and
-  // must NOT be attracted together) AND (b) already closer than one mean edge
-  // length. Requiring both is what separates "this specific notch is closing"
-  // from "some other, unrelated pair of open vertices happens to be nearby" --
-  // using either condition alone was tried and mis-fires (see test history).
-  // These are the "want to become the same point" candidates fed to
-  // Geo.relaxBuild as a soft attraction, since edge/angle forces alone have no
-  // opinion on the distance between two vertices that don't share a face yet.
-  function computeCatchPairs(poly) {
+  // Merge two OPEN boundary edges directly into one shared (now-internal)
+  // edge, instead of attaching a new face -- the user identifies which two
+  // edges are meant to become the same one; no proximity/geometry guessing.
+  // Orientation: edgeA=[a1,a2] is open on its a2->a1 side, edgeB=[b1,b2] on
+  // its b2->b1 side -- for the two faces owning these edges to end up
+  // correctly, consistently wound on either side of the newly-shared edge,
+  // the identification must be REVERSED: a1<->b2 and a2<->b1 (same rule as
+  // every other shared edge in this module's winding convention).
+  function mergeVertexPair(poly, p, q) {
+    if (p === q) return { ok: true, removedIndex: null };
+    const facesOfP = poly.faces.filter(f => f.indexOf(p) !== -1);
+    const facesOfQ = poly.faces.filter(f => f.indexOf(q) !== -1);
+    if (facesOfP.some(f => f.indexOf(q) !== -1)) {
+      return { ok: false, reason: 'would collapse a face' };
+    }
+    const combinedIdeal = facesOfP.reduce((s, f) => s + idealCornerDeg(f.length), 0)
+      + facesOfQ.reduce((s, f) => s + idealCornerDeg(f.length), 0);
+    if (combinedIdeal >= 360 - IDEAL_DEG_EPS) {
+      return { ok: false, reason: 'would make a flat or hyperbolic vertex' };
+    }
+    const mid = poly.verts[p].clone().add(poly.verts[q]).multiplyScalar(0.5);
+    poly.verts[p].copy(mid);
+    for (const f of poly.faces) {
+      for (let i = 0; i < f.length; i++) if (f[i] === q) f[i] = p;
+    }
+    poly.verts.splice(q, 1);
+    for (const f of poly.faces) {
+      for (let i = 0; i < f.length; i++) if (f[i] > q) f[i]--;
+    }
+    return { ok: true, removedIndex: q };
+  }
+
+  function mergeEdges(state, edgeA, edgeB) {
+    if (state.closed) return { ok: false, reason: 'already closed' };
+    const poly = state.poly;
+    const [a1, a2] = edgeA;
+    const [b1, b2] = edgeB;
+    if (a1 === a2 || b1 === b2) return { ok: false, reason: 'invalid edge' };
     const boundary = computeBoundary(poly);
-    const cyc = boundaryCyclicPositions(boundary);
-    const { meanLen } = Geo.edgeStats(poly);
-    const catchR = meanLen * CATCH_FRAC;
-    const bverts = Array.from(cyc.keys());
-    const pairs = [];
-    for (let i = 0; i < bverts.length; i++) {
-      for (let j = i + 1; j < bverts.length; j++) {
-        const p = bverts[i], q = bverts[j];
-        const cp = cyc.get(p), cq = cyc.get(q);
-        if (cp.loop !== cq.loop) continue;
-        const raw = Math.abs(cp.pos - cq.pos);
-        const cyclicDist = Math.min(raw, cp.loopLen - raw);
-        if (cyclicDist !== 2) continue;
-        if (poly.verts[p].distanceTo(poly.verts[q]) < catchR) pairs.push([p, q]);
+    const isOpen = (x, y) => boundary.some(([p, q]) => p === x && q === y);
+    if (!isOpen(a1, a2)) return { ok: false, reason: 'first edge is not open' };
+    if (!isOpen(b1, b2)) return { ok: false, reason: 'second edge is not open' };
+    if (a1 === b1 && a2 === b2) return { ok: false, reason: 'cannot merge an edge with itself' };
+
+    snapshot(state);
+    const r1 = mergeVertexPair(poly, a1, b2);
+    if (!r1.ok) { state.history.pop(); return r1; }
+    const remap = v => (r1.removedIndex !== null && v > r1.removedIndex) ? v - 1 : v;
+    const r2 = mergeVertexPair(poly, remap(a2), remap(b1));
+    if (!r2.ok) { state.history.pop(); return r2; }
+
+    Geo.relaxBuild(poly);
+    const closed = checkClosedAndFinalize(state);
+    return { ok: true, closed };
+  }
+
+  // EXPLICIT user action: seal the entire remaining open boundary as one
+  // final face using the EXISTING boundary vertices, no new ones created --
+  // the counterpart to "attach a new n-gon" for when enough merging has
+  // already happened that the remaining gap is exactly the shape's last face.
+  // Deliberately NOT automatic: the open boundary of any still-growing shape
+  // is always a single clean loop (a basic topological fact, true right after
+  // the very first attach same as anywhere else), so auto-triggering this
+  // whenever that's true would seal the shape almost immediately, before the
+  // user ever gets to add more geometry -- confirmed as a real bug when tried
+  // that way. The user decides when the remaining gap is actually done.
+  // Winding: the new face is the boundary walk REVERSED -- each boundary edge
+  // [a,b] means an existing face has directed edge a->b, so the sealing face
+  // needs b->a for every one of them (same rule as every other shared edge in
+  // this module).
+  function sealRemainingFace(state) {
+    if (state.closed) return { ok: false, reason: 'already closed' };
+    const poly = state.poly;
+    const boundary = computeBoundary(poly);
+    if (boundary.length < 3) return { ok: false, reason: 'no open boundary to seal' };
+    const next = new Map();
+    for (const [a, b] of boundary) {
+      if (next.has(a)) return { ok: false, reason: 'boundary is not a single clean loop' };
+      next.set(a, b);
+    }
+    const start = boundary[0][0];
+    const cyc = [start];
+    let v = next.get(start);
+    while (v !== undefined && v !== start) { cyc.push(v); v = next.get(v); }
+    if (v !== start || cyc.length !== boundary.length) {
+      return { ok: false, reason: 'boundary is not a single clean loop' };
+    }
+    const n = cyc.length;
+    for (const vtx of cyc) {
+      if (idealAngleSumAt(poly, vtx) + idealCornerDeg(n) >= 360 - IDEAL_DEG_EPS) {
+        return { ok: false, reason: 'sealing this gap would make a flat or hyperbolic vertex' };
       }
     }
-    return pairs;
-  }
-
-  // Relax + weld, looped: a weld can bring a previously-out-of-range pair into
-  // catch range, and a fresh attraction pass can pull a not-yet-welded pair
-  // close enough for the next weld pass to catch -- iterate until stable.
-  function settle(state) {
-    for (let round = 0; round < 20; round++) {
-      const pairs = computeCatchPairs(state.poly);
-      Geo.relaxBuild(state.poly, pairs);
-      const welded = tryWeldPass(state);
-      if (computeBoundary(state.poly).length === 0) break;
-      if (!welded && round > 0) break;
-    }
+    snapshot(state);
+    poly.faces.push(cyc.slice().reverse());
+    Geo.relaxBuild(poly);
+    const closed = checkClosedAndFinalize(state);
+    return { ok: true, closed };
   }
 
   function checkClosedAndFinalize(state) {
@@ -357,7 +409,7 @@
     // then-polish ordering.
     for (let i = 0; i < 5; i++) Geo.relaxBuild(poly);
     Geo.canonicalize(poly, 4000, 1e-10);
-    if (!Geo.checkConvex(poly)) return false;
+    if (!Geo.checkConvexGlobal(poly)) return false;
     const { minLen, maxLen } = Geo.edgeStats(poly);
     state.closed = true;
     state.closedRatio = maxLen / minLen;
@@ -440,6 +492,6 @@
 
   global.Builder = {
     createState, createFloor, computeBoundary, attachAndSettle, surroundFace,
-    undo, reset, liveRatio, idealAngleSumAt, idealCornerDeg,
+    mergeEdges, sealRemainingFace, undo, reset, liveRatio, idealAngleSumAt, idealCornerDeg,
   };
 })(window);

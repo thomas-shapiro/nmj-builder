@@ -195,6 +195,51 @@
     return true;
   }
 
+  // GLOBAL convexity test: every vertex not on face f must lie on the interior
+  // side of f's own plane (the defining property of a convex polytope -- each
+  // face is a supporting hyperplane of the WHOLE vertex set, not just its
+  // immediate neighbors). checkConvex() above only checks pairs of faces that
+  // already share an edge, which misses a real failure mode: two faces that
+  // DON'T share an edge (e.g. opposite-ish flaps of a still-open, mid-build
+  // shape) can swing through each other with every adjacent-pair check still
+  // individually satisfied. This is O(faces x verts) but that's trivial at
+  // the vertex counts this app deals with interactively.
+  // NOTE: does not assume the poly's declared winding is already correctly
+  // CCW-outward -- checked and confirmed by direct test that this can't be
+  // taken for granted (a uniformly-inverted-but-still-genuinely-convex shape,
+  // e.g. every face's Newell normal pointing into the solid instead of out of
+  // it, satisfies checkConvex()'s LOCAL adjacent-pairs check just fine, since
+  // that only compares neighbors to each other, not to an absolute outward
+  // direction -- so this global check tries BOTH overall orientations and
+  // accepts if either is fully consistent, rather than trusting the sign of
+  // the raw per-face Newell normal).
+  function checkConvexGlobal(poly, eps) {
+    eps = eps || 1e-6;
+    function testOrientation(sign) {
+      const verts = poly.verts, faces = poly.faces;
+      for (const f of faces) {
+        const normal = new THREE.Vector3();
+        for (let i = 0; i < f.length; i++) {
+          const p1 = verts[f[i]], p2 = verts[f[(i + 1) % f.length]];
+          normal.x += (p1.y - p2.y) * (p1.z + p2.z);
+          normal.y += (p1.z - p2.z) * (p1.x + p2.x);
+          normal.z += (p1.x - p2.x) * (p1.y + p2.y);
+        }
+        if (normal.lengthSq() < 1e-20) continue;
+        normal.multiplyScalar(sign / normal.length());
+        const p0 = verts[f[0]];
+        const faceSet = new Set(f);
+        for (let vi = 0; vi < verts.length; vi++) {
+          if (faceSet.has(vi)) continue;
+          const d = new THREE.Vector3().subVectors(verts[vi], p0).dot(normal);
+          if (d > eps) return false;
+        }
+      }
+      return true;
+    }
+    return testOrientation(1) || testOrientation(-1);
+  }
+
   // Root-mean-square distance of every vertex from the centroid.
   function rmsRadius(verts) {
     let sumSq = 0;
@@ -356,6 +401,16 @@
       for (let attempt = 0; attempt < 8; attempt++) {
         const candidate = applyDisplacements(verts, faces, disp, d, targetScale);
         const candPoly = { verts: candidate, faces };
+        // Local (adjacent-face-pairs-only) check here, not the stricter global
+        // one -- checkConvexGlobal is right for deciding whether a FINISHED
+        // shape is genuinely valid (see checkClosedAndFinalize), but using it
+        // inside this per-iteration backtracking loop made relax() stall
+        // immediately from any rough starting point: a step that's still making
+        // real local progress can violate some distant, not-yet-settled face's
+        // supporting-plane property, so EVERY candidate at EVERY damping level
+        // gets rejected and the loop gives up on iteration 1 (confirmed by
+        // direct test -- a post-merge tetrahedron never moved from its rough
+        // starting position at all).
         const convexOk = !enforceConvexity || checkConvex(candPoly);
         const candEnergy = computeEnergy(candPoly, edgeWeight, areaWeight, angleWeightFn, attractPairs, attractWeight);
         if (convexOk && candEnergy < energy - 1e-12) { accepted = candidate; acceptedEnergy = candEnergy; break; }
@@ -387,6 +442,6 @@
 
   global.Geo = {
     planarizeStep, canonicalize, edgeStats, faceAreaStats, faceInteriorAngles,
-    checkConvex, rmsRadius, relax, relaxBuild, computeEnergy,
+    checkConvex, checkConvexGlobal, rmsRadius, relax, relaxBuild, computeEnergy,
   };
 })(window);
