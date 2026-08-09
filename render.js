@@ -7,7 +7,7 @@
   'use strict';
 
   let canvas, rendererGL, scene, camera, world;
-  let faceMesh = null, edgeLines = null, boundaryLines = null, edgeProxies = null;
+  let faceMesh = null, edgeLines = null, boundaryLines = null, edgeProxies = null, faceHighlight = null;
   let triFaceIndex = []; // triangle index -> face index, for face picking
   let orbitQuat = new THREE.Quaternion();
   let dragging = false, lastX = 0, lastY = 0;
@@ -168,6 +168,7 @@
     if (edgeLines) { world.remove(edgeLines); edgeLines.geometry.dispose(); }
     if (boundaryLines) { world.remove(boundaryLines); boundaryLines.geometry.dispose(); }
     if (edgeProxies) { world.remove(edgeProxies); }
+    if (faceHighlight) { world.remove(faceHighlight); faceHighlight.geometry.dispose(); faceHighlight = null; }
 
     if (poly.faces.length === 0) { faceMesh = edgeLines = boundaryLines = edgeProxies = null; return; }
 
@@ -188,9 +189,8 @@
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
       const mat = new THREE.MeshBasicMaterial({ color: 0xffd23f, transparent: true, opacity: 0.45, side: THREE.DoubleSide, depthTest: false });
-      const hi = new THREE.Mesh(geo, mat);
-      world.add(hi);
-      faceMesh.userData.highlight = hi; // cleaned up on next setPoly call via full rebuild
+      faceHighlight = new THREE.Mesh(geo, mat);
+      world.add(faceHighlight);
     }
 
     const boundaryKeys = new Set((boundaryEdges || []).map(([a, b]) => Math.min(a, b) + '_' + Math.max(a, b)));

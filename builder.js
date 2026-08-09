@@ -292,17 +292,6 @@
   function settle(state) {
     Geo.relaxBuild(state.poly);
     if (tryWeldPass(state)) Geo.relaxBuild(state.poly);
-    // Midsphere-tangency is a much stronger global pull toward convexity than
-    // local edge/angle relaxation alone -- this is what actually fixes the
-    // "faces phase through each other" failure mode over a multi-step build
-    // (confirmed by direct test). Safety-gated (see canonicalizeStep) since
-    // it has no accept/reject logic of its own; the weld pass afterward is
-    // now ALSO guarded against the corruption mode this exposed (see
-    // wouldCreateDuplicateFace) -- confirmed by direct test this combination
-    // no longer corrupts topology the way an earlier attempt did.
-    Geo.canonicalizeStep(state.poly, 600);
-    Geo.relaxBuild(state.poly);
-    if (tryWeldPass(state)) Geo.relaxBuild(state.poly);
   }
 
   // Merge two OPEN boundary edges directly into one shared (now-internal)

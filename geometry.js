@@ -395,7 +395,15 @@
           outward.multiplyScalar(1 / outLen);
           const avgAdj = (prev.distanceTo(cur) + next.distanceTo(cur)) * 0.5;
           const diff = target - angles[i];
-          accum[f[i]].addScaledVector(outward, diff * avgAdj * 0.5 * w);
+          // 10% wiggle room: a face's interior angle is left alone as long as
+          // it's within 10% of the regular-polygon ideal -- only the excess
+          // beyond that deadband gets pulled back, so there's no force at all
+          // on already-close-enough angles (this is what makes face-regularity
+          // a soft priority instead of a hard pull toward exact values).
+          const tolBand = 0.10 * target;
+          if (Math.abs(diff) <= tolBand) continue;
+          const excess = diff - Math.sign(diff) * tolBand;
+          accum[f[i]].addScaledVector(outward, excess * avgAdj * 0.5 * w);
           cnt[f[i]]++;
         }
       }
