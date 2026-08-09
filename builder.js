@@ -228,9 +228,26 @@
   // under 360deg and doesn't collapse a face. Loops until stable (a merge can
   // bring another pair into range) or a small iteration cap is hit.
   // -------------------------------------------------------------------------------
+  // True if relabeling every reference to q as p would leave two DIFFERENT
+  // faces with the exact same vertex set -- a real corruption mode found by
+  // direct test (an aggressive-enough reposition can pull a fresh vertex
+  // close to some unrelated, already-fully-used vertex instead of its true
+  // combinatorial partner; welding that pair silently duplicates a face,
+  // e.g. the floor face and a side face both ending up as {0,1,2}).
+  function wouldCreateDuplicateFace(poly, p, q) {
+    const seen = new Set();
+    for (const f of poly.faces) {
+      const key = Array.from(new Set(f.map(v => (v === q ? p : v)))).sort((a, b) => a - b).join(',');
+      if (seen.has(key)) return true;
+      seen.add(key);
+    }
+    return false;
+  }
+
   function tryWeldPass(state) {
     const poly = state.poly;
     let anyWeld = false;
+    const rejected = new Set(); // pair keys already tried and refused this call
     for (let guard = 0; guard < 20; guard++) {
       const boundary = computeBoundary(poly);
       if (boundary.length === 0) break;
@@ -242,6 +259,7 @@
       for (let i = 0; i < bverts.length; i++) {
         for (let j = i + 1; j < bverts.length; j++) {
           const p = bverts[i], q = bverts[j];
+          if (rejected.has(edgeKey(p, q))) continue;
           const dist = poly.verts[p].distanceTo(poly.verts[q]);
           if (dist < tol && dist < bestDist) { bestDist = dist; best = [p, q]; }
         }
@@ -251,10 +269,11 @@
       const facesOfP = poly.faces.filter(f => f.indexOf(p) !== -1);
       const facesOfQ = poly.faces.filter(f => f.indexOf(q) !== -1);
       // Reject if p and q are corners of the SAME face (merging would collapse it).
-      if (facesOfP.some(f => f.indexOf(q) !== -1)) continue;
+      if (facesOfP.some(f => f.indexOf(q) !== -1)) { rejected.add(edgeKey(p, q)); continue; }
       const combinedIdeal = facesOfP.reduce((s, f) => s + idealCornerDeg(f.length), 0)
         + facesOfQ.reduce((s, f) => s + idealCornerDeg(f.length), 0);
-      if (combinedIdeal >= 360 - IDEAL_DEG_EPS) continue; // would go flat/hyperbolic -- skip this pair
+      if (combinedIdeal >= 360 - IDEAL_DEG_EPS) { rejected.add(edgeKey(p, q)); continue; } // would go flat/hyperbolic
+      if (wouldCreateDuplicateFace(poly, p, q)) { rejected.add(edgeKey(p, q)); continue; }
 
       // Merge: relabel every reference to q as p, average position, drop q,
       // compact indices.
@@ -267,6 +286,12 @@
       for (const f of poly.faces) {
         for (let i = 0; i < f.length; i++) if (f[i] > q) f[i]--;
       }
+      // Pair keys in `rejected` may reference the now-removed index q or
+      // anything shifted down by the splice -- simplest safe fix is to just
+      // clear it, since a fresh boundary/candidate search happens next
+      // iteration anyway and the cost of re-checking a couple of pairs once
+      // more is negligible at this scale.
+      rejected.clear();
       anyWeld = true;
     }
     return anyWeld;
@@ -285,6 +310,17 @@
   // (see mergeEdges below); this pass only ever closes gaps that are already
   // unambiguous.
   function settle(state) {
+    Geo.relaxBuild(state.poly);
+    if (tryWeldPass(state)) Geo.relaxBuild(state.poly);
+    // Midsphere-tangency is a much stronger global pull toward convexity than
+    // local edge/angle relaxation alone -- this is what actually fixes the
+    // "faces phase through each other" failure mode over a multi-step build
+    // (confirmed by direct test). Safety-gated (see canonicalizeStep) since
+    // it has no accept/reject logic of its own; the weld pass afterward is
+    // now ALSO guarded against the corruption mode this exposed (see
+    // wouldCreateDuplicateFace) -- confirmed by direct test this combination
+    // no longer corrupts topology the way an earlier attempt did.
+    Geo.canonicalizeStep(state.poly, 600);
     Geo.relaxBuild(state.poly);
     if (tryWeldPass(state)) Geo.relaxBuild(state.poly);
   }

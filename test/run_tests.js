@@ -184,5 +184,26 @@ console.log('\nTest 7: sealRemainingFace does not fire on its own after a plain 
 }
 
 // -----------------------------------------------------------------------------
+console.log('\nTest 8: no duplicate-vertex-set faces after a mixed multi-attach sequence');
+{
+  // Regression test for a real corruption bug found by direct test: with
+  // canonicalizeStep's stronger midsphere pull active, the safety-net weld
+  // pass could pull a fresh vertex toward an unrelated, already-fully-used
+  // vertex instead of its true partner, silently duplicating a face (e.g.
+  // the floor face and a side face both ending up as {0,1,2}). Fixed via
+  // wouldCreateDuplicateFace; this locks the fix in.
+  const state = Builder.createState();
+  Builder.createFloor(state, 3);
+  for (let i = 0; i < 3; i++) {
+    const b = Builder.computeBoundary(state.poly);
+    if (b.length === 0) break;
+    Builder.attachAndSettle(state, b[0][0], b[0][1], 3);
+  }
+  const keys = state.poly.faces.map(f => Array.from(new Set(f)).sort((a, b) => a - b).join(','));
+  const unique = new Set(keys);
+  check('every face has a distinct vertex set', unique.size === keys.length, JSON.stringify(state.poly.faces));
+}
+
+// -----------------------------------------------------------------------------
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed > 0 ? 1 : 0);

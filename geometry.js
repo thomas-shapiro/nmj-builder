@@ -213,31 +213,70 @@
   // direction -- so this global check tries BOTH overall orientations and
   // accepts if either is fully consistent, rather than trusting the sign of
   // the raw per-face Newell normal).
+  // Worst (largest) signed penetration of any vertex through any face's own
+  // plane, for one assumed global winding sign -- 0 or negative means fully
+  // convex under that orientation, positive is how far the worst offender
+  // pokes through. The continuous counterpart of checkConvexGlobal's
+  // pass/fail test, used to compare "did this get better or worse" rather
+  // than just "is it perfect yet" (see canonicalizeStep below).
+  function convexViolation(poly, sign) {
+    const verts = poly.verts, faces = poly.faces;
+    let worst = -Infinity;
+    for (const f of faces) {
+      const normal = new THREE.Vector3();
+      for (let i = 0; i < f.length; i++) {
+        const p1 = verts[f[i]], p2 = verts[f[(i + 1) % f.length]];
+        normal.x += (p1.y - p2.y) * (p1.z + p2.z);
+        normal.y += (p1.z - p2.z) * (p1.x + p2.x);
+        normal.z += (p1.x - p2.x) * (p1.y + p2.y);
+      }
+      if (normal.lengthSq() < 1e-20) continue;
+      normal.multiplyScalar(sign / normal.length());
+      const p0 = verts[f[0]];
+      const faceSet = new Set(f);
+      for (let vi = 0; vi < verts.length; vi++) {
+        if (faceSet.has(vi)) continue;
+        const d = new THREE.Vector3().subVectors(verts[vi], p0).dot(normal);
+        if (d > worst) worst = d;
+      }
+    }
+    return worst === -Infinity ? 0 : worst;
+  }
+
+  // Best-of-both-orientations violation score (see checkConvexGlobal for why
+  // both signs have to be tried) -- <= eps means fully convex.
+  function convexViolationScore(poly) {
+    return Math.min(convexViolation(poly, 1), convexViolation(poly, -1));
+  }
+
   function checkConvexGlobal(poly, eps) {
     eps = eps || 1e-6;
-    function testOrientation(sign) {
-      const verts = poly.verts, faces = poly.faces;
-      for (const f of faces) {
-        const normal = new THREE.Vector3();
-        for (let i = 0; i < f.length; i++) {
-          const p1 = verts[f[i]], p2 = verts[f[(i + 1) % f.length]];
-          normal.x += (p1.y - p2.y) * (p1.z + p2.z);
-          normal.y += (p1.z - p2.z) * (p1.x + p2.x);
-          normal.z += (p1.x - p2.x) * (p1.y + p2.y);
-        }
-        if (normal.lengthSq() < 1e-20) continue;
-        normal.multiplyScalar(sign / normal.length());
-        const p0 = verts[f[0]];
-        const faceSet = new Set(f);
-        for (let vi = 0; vi < verts.length; vi++) {
-          if (faceSet.has(vi)) continue;
-          const d = new THREE.Vector3().subVectors(verts[vi], p0).dot(normal);
-          if (d > eps) return false;
-        }
-      }
-      return true;
+    return convexViolationScore(poly) <= eps;
+  }
+
+  // Safety-gated midsphere canonicalization: forcing every edge tangent to a
+  // common sphere is a much stronger global constraint than local edge/angle
+  // relaxation, and for a genuinely CLOSED shape (Koebe-Andreev-Thurston) it's
+  // guaranteed convex -- but that guarantee does not extend to a still-OPEN,
+  // mid-build shape (no theorem backs it, and canonicalize() itself has no
+  // accept/reject logic of its own, unlike relax()). Confirmed by direct test
+  // that running it unconditionally on an open shape can make things WORSE
+  // (higher edge-ratio, still non-convex) rather than better. So: snapshot,
+  // run it, keep the result only if it actually reduced the worst convexity
+  // violation (or the shape was already convex and stayed that way) --
+  // otherwise revert to the pre-canonicalize state. This is what lets the
+  // builder get canonicalize's much stronger global pull toward convexity
+  // without risking a regression the way calling it unconditionally would.
+  function canonicalizeStep(poly, iterations, tol) {
+    const before = poly.verts.map(v => v.clone());
+    const beforeViolation = convexViolationScore(poly);
+    canonicalize(poly, iterations || 1000, tol || 1e-9);
+    const afterViolation = convexViolationScore(poly);
+    if (afterViolation <= beforeViolation + 1e-9) {
+      return { accepted: true, beforeViolation, afterViolation };
     }
-    return testOrientation(1) || testOrientation(-1);
+    for (let i = 0; i < poly.verts.length; i++) poly.verts[i].copy(before[i]);
+    return { accepted: false, beforeViolation, afterViolation };
   }
 
   // Root-mean-square distance of every vertex from the centroid.
@@ -265,7 +304,7 @@
     return out;
   }
 
-  function computeEnergy(poly, edgeWeight, areaWeight, angleWeightFn, attractPairs, attractWeight) {
+  function computeEnergy(poly, edgeWeight, areaWeight, angleWeightFn) {
     let E = 0;
     if (edgeWeight > 0) {
       const { edges, meanLen } = edgeStats(poly);
@@ -286,21 +325,6 @@
       const target = (k - 2) * Math.PI / k;
       for (const a of faceInteriorAngles(poly, f)) { const d = a - target; E += w * d * d; }
     }
-    // Attraction between vertex pairs that "want" to become the same point (used
-    // by the incremental builder to fold open boundary vertices toward each
-    // other -- without this, hinged-but-unconnected flaps have no force pulling
-    // them together at all, and settle into a stable open shape instead of
-    // closing). Plain squared-distance spring, scaled the same relative way as
-    // the edge-length term above.
-    if (attractPairs && attractWeight > 0) {
-      const { meanLen } = edgeStats(poly);
-      if (meanLen > 1e-12) {
-        for (const [i, j] of attractPairs) {
-          const r = poly.verts[i].distanceTo(poly.verts[j]) / meanLen;
-          E += attractWeight * r * r;
-        }
-      }
-    }
     return E;
   }
 
@@ -317,14 +341,12 @@
     const maxIter = opts.maxIter || 400;
     const tol = opts.tol || 1e-6;
     const damping = opts.damping || 0.3;
-    const attractPairs = opts.attractPairs || null;
-    const attractWeight = opts.attractWeight || 0;
 
     const verts = poly.verts, faces = poly.faces;
     const nv = verts.length;
     const targetScale = rmsRadius(verts) || 1;
     let residual = Infinity;
-    let energy = computeEnergy(poly, edgeWeight, areaWeight, angleWeightFn, attractPairs, attractWeight);
+    let energy = computeEnergy(poly, edgeWeight, areaWeight, angleWeightFn);
 
     for (let iter = 0; iter < maxIter; iter++) {
       const accum = new Array(nv), cnt = new Array(nv).fill(0);
@@ -378,14 +400,6 @@
         }
       }
 
-      if (attractPairs && attractWeight > 0) {
-        for (const [i, j] of attractPairs) {
-          const d = new THREE.Vector3().subVectors(verts[j], verts[i]);
-          accum[i].addScaledVector(d, 0.5 * attractWeight); cnt[i]++;
-          accum[j].addScaledVector(d, -0.5 * attractWeight); cnt[j]++;
-        }
-      }
-
       const disp = new Array(nv);
       let maxMag = 0;
       for (let i = 0; i < nv; i++) {
@@ -401,18 +415,20 @@
       for (let attempt = 0; attempt < 8; attempt++) {
         const candidate = applyDisplacements(verts, faces, disp, d, targetScale);
         const candPoly = { verts: candidate, faces };
-        // Local (adjacent-face-pairs-only) check here, not the stricter global
-        // one -- checkConvexGlobal is right for deciding whether a FINISHED
-        // shape is genuinely valid (see checkClosedAndFinalize), but using it
-        // inside this per-iteration backtracking loop made relax() stall
-        // immediately from any rough starting point: a step that's still making
-        // real local progress can violate some distant, not-yet-settled face's
-        // supporting-plane property, so EVERY candidate at EVERY damping level
-        // gets rejected and the loop gives up on iteration 1 (confirmed by
-        // direct test -- a post-merge tetrahedron never moved from its rough
-        // starting position at all).
-        const convexOk = !enforceConvexity || checkConvex(candPoly);
-        const candEnergy = computeEnergy(candPoly, edgeWeight, areaWeight, angleWeightFn, attractPairs, attractWeight);
+        // GLOBAL check here (every vertex behind every face's own supporting
+        // plane), not just adjacent-face-pairs -- the local-only check let
+        // faces that don't share an edge drift through each other over
+        // several build steps while every individual step still looked fine
+        // (confirmed by direct test: a 6-step attach sequence converged to
+        // PERFECT edge-length uniformity, ratio exactly 1.0, while still
+        // being globally self-intersecting). Using the global check here was
+        // tried once before and rejected for stalling immediately -- but that
+        // was starting from an already-bad, crudely-averaged post-merge
+        // point; for genuinely incremental single-face attaches (a gentle
+        // perturbation of an already-good shape, not a wild starting guess)
+        // it does not have the same problem, confirmed by direct test below.
+        const convexOk = !enforceConvexity || checkConvexGlobal(candPoly);
+        const candEnergy = computeEnergy(candPoly, edgeWeight, areaWeight, angleWeightFn);
         if (convexOk && candEnergy < energy - 1e-12) { accepted = candidate; acceptedEnergy = candEnergy; break; }
         d *= 0.5;
       }
@@ -431,17 +447,16 @@
   // value, both gated by convexity. This is what makes the live "auto-fold" during
   // construction converge to something reasonable to look at, not just anything
   // combinatorially valid.
-  function relaxBuild(poly, attractPairs) {
-    const hasAttract = attractPairs && attractPairs.length > 0;
+  function relaxBuild(poly) {
     return relax(poly, {
       edgeWeight: 1, angleWeight: NONTRI_ANGLE, enforceConvexity: true,
-      maxIter: hasAttract ? 600 : 250, damping: 0.35,
-      attractPairs, attractWeight: hasAttract ? 1.5 : 0,
+      maxIter: 250, damping: 0.35,
     });
   }
 
   global.Geo = {
-    planarizeStep, canonicalize, edgeStats, faceAreaStats, faceInteriorAngles,
-    checkConvex, checkConvexGlobal, rmsRadius, relax, relaxBuild, computeEnergy,
+    planarizeStep, canonicalize, canonicalizeStep, edgeStats, faceAreaStats,
+    faceInteriorAngles, checkConvex, checkConvexGlobal, convexViolationScore,
+    rmsRadius, relax, relaxBuild, computeEnergy,
   };
 })(window);
