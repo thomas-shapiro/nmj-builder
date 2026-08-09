@@ -19,6 +19,7 @@
 
   const IDEAL_DEG_EPS = 1e-6; // tolerance around the 360deg flat/hyperbolic gate
   const WELD_TOL_FRAC = 0.14; // weld candidates within this fraction of mean edge length
+  const MERGE_SEED_FOLD = 0.12; // fraction of mean edge length -- merge's own symmetry-breaking nudge (see mergeVertexPair)
 
   function idealCornerDeg(n) { return (n - 2) / n * 180; }
 
@@ -315,6 +316,21 @@
       return { ok: false, reason: 'would make a flat or hyperbolic vertex' };
     }
     const mid = poly.verts[p].clone().add(poly.verts[q]).multiplyScalar(0.5);
+    // Same unstable-flat-equilibrium problem as a fresh attach (see attachOne's
+    // own SEED_FOLD comment): the flat midpoint gives relaxBuild zero gradient
+    // in the fold direction, so a merge needs its own seed nudge or the two
+    // wings being joined just stay coplanar. Seed along the combined incident
+    // faces' averaged outward normal, scaled by the shape's own mean edge
+    // length (p and q's own distance apart is exactly the gap being closed,
+    // not a meaningful length scale to nudge by).
+    const normal = new THREE.Vector3();
+    for (const f of facesOfP) normal.add(faceNormal(poly.verts, f));
+    for (const f of facesOfQ) normal.add(faceNormal(poly.verts, f));
+    if (normal.lengthSq() > 1e-12) {
+      normal.normalize();
+      const meanLen = Geo.edgeStats(poly).meanLen || 1;
+      mid.addScaledVector(normal, meanLen * MERGE_SEED_FOLD);
+    }
     poly.verts[p].copy(mid);
     for (const f of poly.faces) {
       for (let i = 0; i < f.length; i++) if (f[i] === q) f[i] = p;
