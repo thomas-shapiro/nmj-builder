@@ -19,7 +19,6 @@
 
   const IDEAL_DEG_EPS = 1e-6; // tolerance around the 360deg flat/hyperbolic gate
   const WELD_TOL_FRAC = 0.14; // weld candidates within this fraction of mean edge length
-  const FOLD_ANGLE = Math.PI * 100 / 180; // initial-guess dihedral fold (see attachOne)
 
   function idealCornerDeg(n) { return (n - 2) / n * 180; }
 
@@ -36,12 +35,6 @@
       normal.z += (p1.x - p2.x) * (p1.y + p2.y);
     }
     return normal.normalize();
-  }
-
-  function faceCentroid(verts, face) {
-    const c = new THREE.Vector3();
-    for (const vi of face) c.add(verts[vi]);
-    return c.multiplyScalar(1 / face.length);
   }
 
   // -------------------------------------------------------------------------------
@@ -151,34 +144,6 @@
     return pts;
   }
 
-  // Fold direction for a brand-new face hinging off an existing one: rotate the
-  // existing face's own outward normal around the shared-edge axis by FOLD_ANGLE,
-  // biased so the fold opens AWAY from the existing face's centroid (outward,
-  // not back into the structure). This is only an initial guess -- relaxBuild()
-  // (energy-descent + convexity backtracking) does the real work of settling it
-  // into a genuinely convex position afterward.
-  function foldedNormalAndPerp(P0, P1, adjNormal, adjCentroid) {
-    const edgeDir = P1.clone().sub(P0).normalize();
-    const mid = P0.clone().add(P1).multiplyScalar(0.5);
-    let perp = new THREE.Vector3().crossVectors(adjNormal, edgeDir).normalize();
-    if (perp.dot(mid.clone().sub(adjCentroid)) < 0) perp.negate(); // point away from the adjacent face
-
-    // Rotate `perp` (in-plane direction, continuing flat) toward -adjNormal by
-    // FOLD_ANGLE around edgeDir -- i.e. fold the new face "up and over" the
-    // shared edge rather than leaving it flat (flat starts are convexity-fragile
-    // for relaxBuild's small-step backtracking once more than 2 faces exist).
-    const axis = edgeDir;
-    const cosA = Math.cos(Math.PI - FOLD_ANGLE), sinA = Math.sin(Math.PI - FOLD_ANGLE);
-    function rotAround(v) {
-      return v.clone().multiplyScalar(cosA)
-        .addScaledVector(new THREE.Vector3().crossVectors(axis, v), sinA)
-        .addScaledVector(axis, axis.dot(v) * (1 - cosA));
-    }
-    const newPerp = rotAround(perp);
-    const newNormal = rotAround(adjNormal);
-    return { normal: newNormal.normalize(), perp: newPerp.normalize() };
-  }
-
   function findOwningFace(poly, a, b) {
     for (const f of poly.faces) {
       for (let i = 0; i < f.length; i++) {
@@ -206,18 +171,33 @@
     const owning = findOwningFace(poly, a, b);
     if (!owning) return { ok: false, reason: 'edge is not open' };
     const adjNormal = faceNormal(poly.verts, owning);
-    const adjCentroid = faceCentroid(poly.verts, owning);
 
+    // Place the new face COPLANAR with the one it's attached to (a real flat
+    // paper-net join), not pre-folded to an arbitrary guessed dihedral angle.
+    // A perfectly flat join is an unstable equilibrium for relaxBuild on its
+    // own (zero gradient in the fold direction by symmetry -- a brand-new
+    // regular n-gon already has ideal corner angles, so the angle force has
+    // nothing to correct, and nothing else says which way to fold), so the
+    // brand-new vertices get a small seed nudge along the parent's own
+    // normal just to break that symmetry -- relaxBuild's convexity-gated
+    // energy descent (edge equalization + angle-regularity, now weighted
+    // more heavily -- see NONTRI_ANGLE) does the actual folding from there.
+    // This is safe to do now in a way it wasn't before closure became a
+    // manual, user-driven action (mergeEdges): there's no automatic
+    // proximity-based "which vertices should coincide" guess anymore that a
+    // messy fold could mislead.
     const P0 = poly.verts[b], P1 = poly.verts[a]; // new face traverses b->a first
-    const { normal, perp } = foldedNormalAndPerp(P0, P1, adjNormal, adjCentroid);
-    void perp; // regularNgonFrom2Points recomputes its own in-plane perp from (normal, edgeDir)
-    const pts = regularNgonFrom2Points(P0, P1, normal, n);
+    const pts = regularNgonFrom2Points(P0, P1, adjNormal, n);
+    const edgeLen = P0.distanceTo(P1);
+    const SEED_FOLD = 0.05; // fraction of edge length -- just enough to break flat symmetry
 
     const newFace = [b, a];
     for (let k = 2; k < n; k++) {
       newFace.push(poly.verts.length + (k - 2));
     }
-    for (let k = 2; k < n; k++) poly.verts.push(pts[k]);
+    for (let k = 2; k < n; k++) {
+      poly.verts.push(pts[k].clone().addScaledVector(adjNormal, edgeLen * SEED_FOLD));
+    }
     poly.faces.push(newFace);
     return { ok: true, face: newFace };
   }

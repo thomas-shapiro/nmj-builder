@@ -205,5 +205,29 @@ console.log('\nTest 8: no duplicate-vertex-set faces after a mixed multi-attach 
 }
 
 // -----------------------------------------------------------------------------
+console.log('\nTest 9: stays globally convex at every step of a mixed-size multi-attach chain');
+{
+  // Coplanar-start attaches (see attachOne) rely on the angle/edge relax
+  // forces to do the actual folding, unlike the old pre-folded-guess
+  // approach -- this is the property that actually matters: a real user
+  // build (e.g. reconstructing a sesquitruncate by hand) chains together
+  // several differently-sized attaches before ever merging anything, and
+  // every intermediate state needs to stay a genuine, non-self-intersecting
+  // shape, not just the final closed one.
+  const state = Builder.createState();
+  Builder.createFloor(state, 5);
+  const sizes = [5, 4, 3, 3, 4, 3];
+  let allConvex = true;
+  for (const n of sizes) {
+    const b = Builder.computeBoundary(state.poly);
+    if (b.length === 0) break;
+    const r = Builder.attachAndSettle(state, b[0][0], b[0][1], n);
+    if (!r.ok) continue; // gate rejections are fine, not what this test checks
+    if (!Geo.checkConvexGlobal(state.poly)) allConvex = false;
+  }
+  check('every intermediate state was globally convex', allConvex);
+}
+
+// -----------------------------------------------------------------------------
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed > 0 ? 1 : 0);

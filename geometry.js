@@ -440,13 +440,19 @@
   }
 
   const NO_ANGLE = () => 0;
-  const NONTRI_ANGLE = k => (k <= 3 ? 0 : 1);
+  // Weighted well above edgeWeight (1) -- interior angles staying close to
+  // their regular-polygon value is what actually drives a coplanar-started
+  // attach to fold into a genuinely convex shape (see attachOne's own
+  // comment for why a flat join needs SOME angle/edge force to fold at all).
+  // Triangles get none: any triangle with equalized edges is automatically
+  // equilateral, so there's nothing for an angle term to correct there.
+  const NONTRI_ANGLE = k => (k <= 3 ? 0 : 1.5);
 
   // The relax preset used throughout the builder: edges want to equalize, and
   // faces (other than triangles) want their interior angles at the regular-polygon
-  // value, both gated by convexity. This is what makes the live "auto-fold" during
-  // construction converge to something reasonable to look at, not just anything
-  // combinatorially valid.
+  // value (weighted more heavily -- see NONTRI_ANGLE), both gated by convexity.
+  // This is what makes the live "auto-fold" during construction converge to
+  // something reasonable to look at, not just anything combinatorially valid.
   function relaxBuild(poly) {
     return relax(poly, {
       edgeWeight: 1, angleWeight: NONTRI_ANGLE, enforceConvexity: true,
