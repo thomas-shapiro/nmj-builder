@@ -295,44 +295,78 @@
       if (boundary0.some(([x, y]) => x === ag && y === bg)) { aa = ag; bb = bg; }
       else if (boundary0.some(([x, y]) => x === bg && y === ag)) { aa = bg; bb = ag; }
       else return { ok: false, reason: 'internal: an orbit copy of this edge is not open -- symmetry bookkeeping is inconsistent' };
-      rawItems.push({ g, aa, bb });
+      rawItems.push({ g, aa, bb, fromPa: ag, fromPb: bg });
     }
 
-    // Pass 2: group raw items that are MIRROR-ADJACENT -- share exactly one
-    // endpoint with another item in this same batch, which happens whenever
-    // that shared vertex sits exactly on a mirror plane (so two of this
-    // orbit's own edges meet there) -- into chains, so a single combined
-    // face can span the whole chain instead of each edge independently
-    // charging the shared vertex a full new corner. Fixed 2026-08-30: that
-    // double-charging was a real bug (user-diagnosed and reproduced live --
-    // "the symmetry wants to place it on both mirror images of this edge
-    // and doesn't let it. Instead only one square should be placed... it
-    // should be between these two edges diamond-oriented"), not a
-    // fundamental limit -- ONE n-gon spanning both edges only owes that
-    // shared vertex ONE corner, same as any other vertex on its boundary.
-    const touching = new Map(); // vertex -> [rawItems index, ...]
-    rawItems.forEach((it, idx) => {
-      for (const v of [it.aa, it.bb]) {
-        if (!touching.has(v)) touching.set(v, []);
-        touching.get(v).push(idx);
+    // Pass 2: decide, PER SHARED VERTEX, whether treating every touching
+    // item as its own fully independent attach (this function's own
+    // behavior since long before today, and still correct in the
+    // overwhelming majority of cases) still fits the idealized-angle gate
+    // there. It almost always does -- a vertex being mirror-fixed (shared
+    // by two of this orbit's own edges) does NOT by itself mean those two
+    // edges must share one face; two separate new corners is completely
+    // normal and legal as long as there's angle budget for both (confirmed
+    // by direct regression test: symmetrically surrounding a plain square
+    // with 4 heptagons, under BOTH Dihedral and Pyramidal, was wrongly
+    // forced into fewer combined faces by an earlier version of this pass
+    // that merged on ANY shared vertex unconditionally -- even a square's
+    // own ordinary corners, where 2 independent heptagon corners fit the
+    // gate just fine, got merged, corrupting an entirely ordinary
+    // construction). Only where independent placement genuinely CAN'T fit
+    // (this function's own originally-reported bug: a mirror-fixed vertex
+    // with too little budget left for 2 separate corners, but enough for
+    // just 1) do that vertex's own orbit-copy edges get merged into ONE
+    // combined face spanning them -- costing that vertex only one corner's
+    // worth instead of two. Fixed 2026-08-30 (mirror case), regressed and
+    // re-fixed the same day (this budget-gated version).
+    const touchCount = new Map();
+    rawItems.forEach(it => {
+      touchCount.set(it.aa, (touchCount.get(it.aa) || 0) + 1);
+      touchCount.set(it.bb, (touchCount.get(it.bb) || 0) + 1);
+    });
+    const extraSingle = idealCornerDeg(n);
+    const overloaded = new Set();
+    for (const [v, count] of touchCount) {
+      if (count >= 2 && idealAngleSumAt(poly, v) + (pending.get(v) || 0) + count * extraSingle >= 360 - IDEAL_DEG_EPS) {
+        overloaded.add(v);
       }
+    }
+    // Chain-link items only through OVERLOADED vertices, and only via a
+    // genuine fromPa/fromPb fixed-point match (the same reference point,
+    // Pa or Pb, landing on the same actual vertex under two different
+    // group elements -- see this function's own long-standing mirror-case
+    // note above); an item touching no overloaded vertex is left as an
+    // ordinary independent single below, exactly like always.
+    const byFromPa = new Map(), byFromPb = new Map();
+    rawItems.forEach((it, idx) => {
+      if (!byFromPa.has(it.fromPa)) byFromPa.set(it.fromPa, []);
+      byFromPa.get(it.fromPa).push(idx);
+      if (!byFromPb.has(it.fromPb)) byFromPb.set(it.fromPb, []);
+      byFromPb.get(it.fromPb).push(idx);
     });
     const assigned = new Array(rawItems.length).fill(false);
     const groups = [];
     for (let i = 0; i < rawItems.length; i++) {
       if (assigned[i]) continue;
+      const it0 = rawItems[i];
+      if (!overloaded.has(it0.aa) && !overloaded.has(it0.bb)) continue; // stays an independent single, added below
       const comp = [i];
       assigned[i] = true;
       const stack = [i];
       while (stack.length) {
         const cur = stack.pop();
-        for (const v of [rawItems[cur].aa, rawItems[cur].bb]) {
-          for (const other of touching.get(v)) {
-            if (!assigned[other]) { assigned[other] = true; comp.push(other); stack.push(other); }
-          }
+        const curIt = rawItems[cur];
+        const linked = [];
+        if (overloaded.has(curIt.fromPa)) linked.push(...byFromPa.get(curIt.fromPa));
+        if (overloaded.has(curIt.fromPb)) linked.push(...byFromPb.get(curIt.fromPb));
+        for (const other of linked) {
+          if (!assigned[other]) { assigned[other] = true; comp.push(other); stack.push(other); }
         }
       }
       groups.push(comp);
+    }
+    for (let i = 0; i < rawItems.length; i++) {
+      if (!assigned[i]) { assigned[i] = true; groups.push([i]); }
     }
 
     const plan = [];
