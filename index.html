@@ -9,6 +9,7 @@
   #c { width: 100%; height: 100%; display: block; touch-action: none; }
   #panel {
     position: fixed; top: 12px; left: 12px; width: 300px;
+    max-height: calc(100vh - 24px); overflow-y: auto;
     background: rgba(255,255,255,0.94); border: 1px solid #d7d2c8; border-radius: 10px;
     padding: 14px; box-shadow: 0 4px 18px rgba(0,0,0,0.12); font-size: 13.5px; color: #22282e;
   }
@@ -32,32 +33,74 @@
 
   <section id="floorPanel">
     <div>Place the floor polygon:</div>
-    <label>sides <input id="floorN" type="number" min="3" max="16" value="6"></label>
+    <label>sides <input id="floorN" type="number" min="3" max="12" value="6"></label>
     <button id="createFloorBtn">Create</button>
+    <div class="small" style="margin-top:10px;color:#888">or start in symmetry mode -- place n-gons anchored exactly on a symmetry axis, auto-replicated to every equivalent axis (and every later attach/merge stays symmetric too):</div>
+    <div style="margin-top:4px">
+      <button id="symOctBtn" title="Octahedral rotation group O (24 elements)">Octahedral</button>
+      <button id="symPyrBtn" title="Pyritohedral group Th (24 elements, with mirror planes)">Pyritohedral</button>
+      <button id="symTetBtn" title="Tetrahedral rotation group T (12 elements)">Tetrahedral</button>
+    </div>
+    <div style="margin-top:6px">
+      <label>Dihedral, n <input id="symDihN" type="number" min="2" max="20" value="5" style="width:40px"></label>
+      <button id="symDihBtn" title="Dihedral rotation group D_n (2n elements)">Start</button>
+    </div>
+    <div style="margin-top:6px">
+      <label>Pyramidal, n <input id="symPyrCnvN" type="number" min="2" max="20" value="5" style="width:40px"></label>
+      <button id="symPyrCnvBtn" title="Pyramidal group C_nv (2n elements: n-fold rotation + n mirror planes, single pole -- top and bottom are NOT equivalent)">Start</button>
+    </div>
   </section>
 
   <section id="mainPanel" style="display:none">
+    <div id="symmetryStatus" class="small" style="display:none;color:#555"></div>
     <div id="liveStatus" class="small"></div>
-    <div id="hint">Click one <span style="color:#e8590c">orange</span> open edge to attach a new polygon there, or a <b>second</b> edge to merge the two into one (their two far ends become the same point). Click an existing face to surround it symmetrically.</div>
-    <div style="margin-top:8px"><button id="undoBtn">Undo</button> <button id="resetBtn">Reset</button></div>
+    <div id="hint">Click one <span style="color:#e8590c">orange</span> open edge to attach a new polygon there (only the sizes that could still lead to a legal shape are ever offered, and if only one is legal it's placed automatically -- no real choice, nothing to click), or a <b>second</b> edge to merge the two into one (their two far ends become the same point). Click an existing face to surround it symmetrically. Folding toward real 3D curvature happens automatically after every action, and forced merges/fills (no real combinatorial choice) apply themselves too.</div>
+    <div style="margin-top:8px"><button id="undoBtn" title="key: u">Undo</button> <button id="resetBtn">Reset</button></div>
+    <div class="small" style="margin-top:6px;color:#888">Keys: m merge &middot; s seal &middot; u / ctrl+z undo &middot; del delete selected face</div>
+    <div style="margin-top:8px"><button id="exportOpenBtn" title="Fills every remaining open boundary loop with plain (non-regular) ear-clipped triangles, using only existing vertices, so the still-in-progress shape can be saved as a valid closed .off">Export as-is (fill gaps)</button></div>
+  </section>
+
+  <section id="axisPanel" style="display:none">
+    <div id="axisInfo" class="small"></div>
+    <label>sides <input id="axisN" type="number" min="2" max="12" value="4"></label>
+    <label>rotation (deg) <input id="axisRot" type="number" step="0.001" value="0"></label>
+    <button id="axisFlipBtn" title="Jump to the other exactly-symmetric orientation on a mirror-bearing axis (180/n deg)">Flip orientation</button>
+    <button id="axisPlaceBtn">Place (replicated to whole orbit)</button>
+    <div class="small" style="margin-top:6px;color:#888">n must be a multiple of this axis's own degree, or the placed polygon can't be exactly invariant under it. Rotation is free on a mirror-free axis; on a mirror-bearing axis (e.g. pyritohedral's 2-fold axes) only 0 and 180/n deg stay exactly symmetric -- "Flip orientation" jumps to the latter.</div>
   </section>
 
   <section id="edgePanel" style="display:none">
     <div>Attach to selected edge:</div>
-    <label>sides <input id="attachN" type="number" min="3" max="16" value="5"></label>
-    <button id="attachBtn">Attach</button>
+    <div id="attachOptions" style="margin-top:6px"></div>
+    <div id="attachNone" class="small" style="display:none;color:#c92a2a">No legal polygon can go here without eventually forcing a flat or hyperbolic vertex -- this edge is a dead end as currently shaped. Undo, or close it off another way (merge/bridge/seal).</div>
   </section>
 
   <section id="mergePanel" style="display:none">
-    <div>Merge the two selected edges into one:</div>
-    <button id="mergeBtn">Merge</button>
+    <div>Two edges selected:</div>
+    <button id="mergeBtn">Merge (identify their far ends)</button>
+    <button id="bridgeBtn">Bridge with a quad</button>
+    <div class="small" style="color:#888">Merge collapses the gap to nothing. Bridge instead closes it with a real new quad face using both edges as opposite sides (no new vertices) -- use this when the two edges are meant to be two sides of the SAME missing face (e.g. an edge and its own mirror image) rather than each getting a separate new polygon.</div>
   </section>
 
   <section id="facePanel" style="display:none">
     <div id="faceInfo" class="small"></div>
-    <div>Surround this face:</div>
-    <label>sides <input id="surroundN" type="number" min="3" max="16" value="3"></label>
-    <div id="strideButtons" style="margin-top:6px"></div>
+    <div id="surroundBlock">
+      <div>Surround this face:</div>
+      <label>sides <input id="surroundN" type="number" min="3" max="12" value="3"></label>
+      <div id="strideButtons" style="margin-top:6px"></div>
+    </div>
+    <div style="margin-top:8px;border-top:1px solid #ddd;padding-top:6px">
+      <div>Split this face in two (a diagonal, no new vertices):</div>
+      <label>corner A <select id="splitVA"></select></label>
+      <label>corner B <select id="splitVB"></select></label>
+      <button id="splitEvenBtn">Split evenly</button>
+      <button id="splitFaceBtn">Split</button>
+      <div class="small" style="color:#888">Both pieces are pulled toward regular automatically by the same folding/regularity forces every other face already uses. In symmetry mode, not every diagonal choice stays exactly symmetric at the full group order (e.g. a square on a 4-fold axis only allows this at tetrahedral symmetry, not full octahedral) -- rejected cleanly, nothing changed, if so.</div>
+    </div>
+    <div style="margin-top:8px;border-top:1px solid #ddd;padding-top:6px">
+      <button id="deleteFaceBtn" style="background:#fdeaea;border-color:#e0a8a8">Delete this face</button>
+      <div class="small" style="color:#888">Works on any face, not just the most recent -- reopens the boundary there instead of patching it shut. In symmetry mode, deletes its whole orbit to keep the shape symmetric.</div>
+    </div>
   </section>
 
   <section id="sealPanel" style="display:none">
@@ -67,7 +110,7 @@
 
   <section id="closedPanel" style="display:none">
     <div id="closedStatus"></div>
-    <div style="margin-top:8px"><button id="resetBtn2">Build another</button></div>
+    <div style="margin-top:8px"><button id="exportOffBtn">Export .off</button> <button id="resetBtn2">Build another</button></div>
   </section>
 
   <div id="msg"></div>
@@ -75,8 +118,12 @@
 
 <script src="three.min.js"></script>
 <script src="geometry.js"></script>
+<script src="symmetry.js"></script>
 <script src="builder.js"></script>
 <script src="render.js"></script>
+<script src="scripts/vertex_cycle_walk.js"></script>
+<script src="scripts/legal_vertex_figures.js"></script>
+<script src="legal_moves.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

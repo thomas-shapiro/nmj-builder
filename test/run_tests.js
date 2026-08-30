@@ -1,9 +1,9 @@
 // Headless logic test for geometry.js + builder.js, without a browser/WebGL.
 // Run with: node test/run_tests.js
 const path = require('path');
-const { Vector3 } = require('./vector3_stub.js');
+const { Vector3, Vector2 } = require('./vector3_stub.js');
 
-global.THREE = { Vector3 };
+global.THREE = { Vector3, Vector2 };
 global.window = global;
 require(path.join(__dirname, '..', 'geometry.js'));
 require(path.join(__dirname, '..', 'builder.js'));

@@ -23,6 +23,23 @@ class Vector3 {
   lengthSq() { return this.x * this.x + this.y * this.y + this.z * this.z; }
   normalize() { const l = this.length(); if (l > 1e-15) { this.x /= l; this.y /= l; this.z /= l; } return this; }
   distanceTo(v) { return Math.sqrt((this.x - v.x) ** 2 + (this.y - v.y) ** 2 + (this.z - v.z) ** 2); }
+  distanceToSquared(v) { return (this.x - v.x) ** 2 + (this.y - v.y) ** 2 + (this.z - v.z) ** 2; }
   negate() { this.x = -this.x; this.y = -this.y; this.z = -this.z; return this; }
+  applyAxisAngle(axis, angle) {
+    // Rodrigues' rotation formula, matching THREE.Vector3's own semantics
+    // (axis assumed unit-length, right-hand rule).
+    const cos = Math.cos(angle), sin = Math.sin(angle);
+    const kx = axis.x, ky = axis.y, kz = axis.z;
+    const vx = this.x, vy = this.y, vz = this.z;
+    const kDotV = kx * vx + ky * vy + kz * vz;
+    const cx = ky * vz - kz * vy, cy = kz * vx - kx * vz, cz = kx * vy - ky * vx;
+    this.x = vx * cos + cx * sin + kx * kDotV * (1 - cos);
+    this.y = vy * cos + cy * sin + ky * kDotV * (1 - cos);
+    this.z = vz * cos + cz * sin + kz * kDotV * (1 - cos);
+    return this;
+  }
 }
-module.exports = { Vector3 };
+class Vector2 {
+  constructor(x = 0, y = 0) { this.x = x; this.y = y; }
+}
+module.exports = { Vector3, Vector2 };
